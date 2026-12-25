@@ -84,17 +84,39 @@ jobs:
                 .setState(PlaybackState.STATE_PAUSED, 0, 1).build());
             }
 
+            boolean busy;
             void listen() {
+              if (busy) return;
+              busy = true;
               show("Hazırlanıyor...");
               am.setMode(AudioManager.MODE_IN_COMMUNICATION);
-              am.startBluetoothSco(); am.setBluetoothScoOn(true);
-              h.postDelayed(() -> {
-                Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
-                i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, "free_form");
-                i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "tr-TR");
-                show("Konuş");
-                sr.startListening(i);
-              }, 2000);
+              boolean found = false;
+              if (Build.VERSION.SDK_INT >= 31) {
+                for (AudioDeviceInfo d : am.getAvailableCommunicationDevices())
+                  if (d.getType() == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) found = am.setCommunicationDevice(d);
+              } else { am.startBluetoothSco(); am.setBluetoothScoOn(true); found = true; }
+              if (!found) { busy = false; done("Saat mikrofonu bulunamadı"); return; }
+              h.postDelayed(() -> { show("Konuş (4 sn)"); new Thread(this::record).start(); }, 2500);
+            }
+
+            void record() {
+              byte[] data = new byte[128000];
+              AudioRecord r = new AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, 16000,
+                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, 32000);
+              r.startRecording();
+              int n = 0, k;
+              while (n < data.length && (k = r.read(data, n, Math.min(3200, data.length - n))) > 0) n += k;
+              AudioDeviceInfo d = r.getRoutedDevice();
+              String who = d != null && d.getType() == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ? "SAAT" : "TELEFON";
+              r.release();
+              h.post(() -> {
+                if (Build.VERSION.SDK_INT >= 31) am.clearCommunicationDevice();
+                done("Mikrofon: " + who);
+                AudioTrack t = new AudioTrack(3, 16000, AudioFormat.CHANNEL_OUT_MONO, 2, data.length, 0);
+                t.write(data, 0, data.length);
+                h.postDelayed(t::play, 1500);
+                h.postDelayed(() -> { t.release(); busy = false; }, 6500);
+              });
             }
 
             void done(String s) {
