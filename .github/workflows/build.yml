@@ -114,12 +114,19 @@ jobs:
                 Calls.conn = null;
                 tm.placeCall(Uri.fromParts("sip", "saat", null), ex);
               } catch (Exception e) { busy = false; done("Arama açılamadı: " + e.getClass().getSimpleName()); return; }
-              h.postDelayed(() -> { if (Calls.conn != null) Calls.conn.setAudioRoute(CallAudioState.ROUTE_BLUETOOTH); }, 1500);
+              for (int t : new int[]{1500, 2800}) h.postDelayed(() -> {
+                Connection cc = Calls.conn;
+                if (cc == null || cc.getCallAudioState() == null) return;
+                if (cc.getCallAudioState().getRoute() == CallAudioState.ROUTE_BLUETOOTH) return;
+                java.util.Iterator<BluetoothDevice> it = cc.getCallAudioState().getSupportedBluetoothDevices().iterator();
+                if (Build.VERSION.SDK_INT >= 28 && it.hasNext()) cc.requestBluetoothAudio(it.next());
+                else cc.setAudioRoute(CallAudioState.ROUTE_BLUETOOTH);
+              }, t);
               h.postDelayed(() -> {
                 CallAudioState c = Calls.conn == null ? null : Calls.conn.getCallAudioState();
-                seen = c == null ? "arama yok" : "yol:" + c.getRoute() + " destek:" + c.getSupportedRouteMask();
+                seen = c == null ? "arama yok" : "yol:" + c.getRoute() + " cihaz:" + c.getSupportedBluetoothDevices().size();
                 show("Konuş (4 sn)"); new Thread(this::record).start();
-              }, 4000);
+              }, 5000);
             }
 
             void record() {
