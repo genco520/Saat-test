@@ -108,7 +108,16 @@ jobs:
               } catch (SecurityException e) { busy = false; done("Yakındaki cihazlar izni yok"); return; }
               seen = "bağlı:" + count + " açıldı:" + ok;
               if (!ok) { busy = false; done(seen); return; }
-              h.postDelayed(() -> { show("Konuş (4 sn)"); new Thread(this::record).start(); }, 3000);
+              h.postDelayed(() -> {
+                seen += " ses:" + hs.isAudioConnected(watch);
+                am.setMode(AudioManager.MODE_IN_COMMUNICATION);
+                if (Build.VERSION.SDK_INT >= 31)
+                  for (AudioDeviceInfo d : am.getAvailableCommunicationDevices()) {
+                    seen += " " + d.getType();
+                    if (d.getType() == 7) am.setCommunicationDevice(d);
+                  }
+                h.postDelayed(() -> { show("Konuş (4 sn)"); new Thread(this::record).start(); }, 1500);
+              }, 3000);
             }
 
             void record() {
@@ -125,6 +134,7 @@ jobs:
               r.release();
               h.post(() -> {
                 hs.stopVoiceRecognition(watch);
+                if (Build.VERSION.SDK_INT >= 31) am.clearCommunicationDevice();
                 done("Mikrofon: " + who + " [" + seen.trim() + "]");
                 AudioTrack t = new AudioTrack(3, 16000, AudioFormat.CHANNEL_OUT_MONO, 2, data.length, 0);
                 t.write(data, 0, data.length);
