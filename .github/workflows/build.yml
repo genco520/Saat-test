@@ -28,6 +28,7 @@ jobs:
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
             <uses-permission android:name="android.permission.RECORD_AUDIO"/>
             <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
+            <uses-permission android:name="android.permission.MANAGE_OWN_CALLS"/>
             <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
             <queries><intent><action android:name="android.speech.RecognitionService"/></intent></queries>
             <application android:label="Saat Test" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
@@ -37,6 +38,9 @@ jobs:
                   <category android:name="android.intent.category.LAUNCHER"/>
                 </intent-filter>
               </activity>
+              <service android:name=".Calls" android:exported="true" android:permission="android.permission.BIND_TELECOM_CONNECTION_SERVICE">
+                <intent-filter><action android:name="android.telecom.ConnectionService"/></intent-filter>
+              </service>
             </application>
           </manifest>
           EOF
@@ -46,6 +50,9 @@ jobs:
           import android.content.Intent;
           import android.bluetooth.*;
           import java.util.List;
+          import android.content.ComponentName;
+          import android.net.Uri;
+          import android.telecom.*;
           import android.media.*;
           import android.media.session.*;
           import android.os.*;
@@ -97,27 +104,22 @@ jobs:
               if (busy) return;
               busy = true;
               show("Hazırlanıyor...");
-              watch = null; int count = 0; boolean ok = false;
               try {
-                if (hs != null) {
-                  List<BluetoothDevice> list = hs.getConnectedDevices();
-                  count = list.size();
-                  for (BluetoothDevice d : list) if (watch == null || String.valueOf(d.getName()).contains("Watch")) watch = d;
-                  if (watch != null) ok = hs.startVoiceRecognition(watch);
-                }
-              } catch (SecurityException e) { busy = false; done("Yakındaki cihazlar izni yok"); return; }
-              seen = "bağlı:" + count + " açıldı:" + ok;
-              if (!ok) { busy = false; done(seen); return; }
+                TelecomManager tm = getSystemService(TelecomManager.class);
+                PhoneAccountHandle ph = new PhoneAccountHandle(new ComponentName(this, Calls.class), "saat");
+                tm.registerPhoneAccount(PhoneAccount.builder(ph, "Saat Test")
+                  .setCapabilities(PhoneAccount.CAPABILITY_SELF_MANAGED).addSupportedUriScheme("sip").build());
+                Bundle ex = new Bundle();
+                ex.putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, ph);
+                Calls.conn = null;
+                tm.placeCall(Uri.fromParts("sip", "saat", null), ex);
+              } catch (Exception e) { busy = false; done("Arama açılamadı: " + e.getClass().getSimpleName()); return; }
+              h.postDelayed(() -> { if (Calls.conn != null) Calls.conn.setAudioRoute(CallAudioState.ROUTE_BLUETOOTH); }, 1500);
               h.postDelayed(() -> {
-                seen += " ses:" + hs.isAudioConnected(watch);
-                am.setMode(AudioManager.MODE_IN_COMMUNICATION);
-                if (Build.VERSION.SDK_INT >= 31)
-                  for (AudioDeviceInfo d : am.getAvailableCommunicationDevices()) {
-                    seen += " " + d.getType();
-                    if (d.getType() == 7) am.setCommunicationDevice(d);
-                  }
-                h.postDelayed(() -> { show("Konuş (4 sn)"); new Thread(this::record).start(); }, 1500);
-              }, 3000);
+                CallAudioState c = Calls.conn == null ? null : Calls.conn.getCallAudioState();
+                seen = c == null ? "arama yok" : "yol:" + c.getRoute() + " destek:" + c.getSupportedRouteMask();
+                show("Konuş (4 sn)"); new Thread(this::record).start();
+              }, 4000);
             }
 
             void record() {
@@ -133,8 +135,10 @@ jobs:
               String who = d != null && (d.getType() == 7 || d.getType() == 26) ? "SAAT" : "TELEFON";
               r.release();
               h.post(() -> {
-                hs.stopVoiceRecognition(watch);
-                if (Build.VERSION.SDK_INT >= 31) am.clearCommunicationDevice();
+                if (Calls.conn != null) {
+                  Calls.conn.setDisconnected(new DisconnectCause(DisconnectCause.LOCAL));
+                  Calls.conn.destroy(); Calls.conn = null;
+                }
                 done("Mikrofon: " + who + " [" + seen.trim() + "]");
                 AudioTrack t = new AudioTrack(3, 16000, AudioFormat.CHANNEL_OUT_MONO, 2, data.length, 0);
                 t.write(data, 0, data.length);
@@ -158,6 +162,21 @@ jobs:
             public void onPartialResults(Bundle b) {}
             public void onEvent(int t, Bundle b) {}
             protected void onDestroy() { sr.destroy(); ms.release(); quiet.release(); super.onDestroy(); }
+          }
+          EOF
+          cat > app/src/main/java/test/saat/Calls.java <<'EOF'
+          package test.saat;
+          import android.telecom.*;
+          public class Calls extends ConnectionService {
+            static Connection conn;
+            public Connection onCreateOutgoingConnection(PhoneAccountHandle a, ConnectionRequest r) {
+              Connection c = new Connection() {};
+              c.setConnectionProperties(Connection.PROPERTY_SELF_MANAGED);
+              c.setAudioModeIsVoip(true);
+              c.setActive();
+              conn = c;
+              return c;
+            }
           }
           EOF
       - run: gradle :app:assembleDebug
