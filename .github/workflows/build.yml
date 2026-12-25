@@ -1,0 +1,119 @@
+name: APK
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: 17}
+      - uses: gradle/actions/setup-gradle@v4
+        with: {gradle-version: '8.7'}
+      - name: Dosyalari olustur
+        run: |
+          mkdir -p app/src/main/java/test/saat
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+            namespace 'test.saat'
+            compileSdk 34
+            defaultConfig { applicationId 'test.saat'; minSdk 26; targetSdk 33; versionCode 1; versionName '1' }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+            <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
+            <queries><intent><action android:name="android.speech.RecognitionService"/></intent></queries>
+            <application android:label="Saat Test" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+              <activity android:name=".Main" android:exported="true">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/test/saat/Main.java <<'EOF'
+          package test.saat;
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.media.*;
+          import android.media.session.*;
+          import android.os.*;
+          import android.speech.*;
+          import android.widget.*;
+
+          public class Main extends Activity implements RecognitionListener {
+            TextView out; AudioManager am; MediaSession ms; SpeechRecognizer sr; AudioTrack quiet;
+            Handler h = new Handler(Looper.getMainLooper());
+
+            public void onCreate(Bundle b) {
+              super.onCreate(b);
+              LinearLayout l = new LinearLayout(this);
+              l.setOrientation(1); l.setGravity(17); l.setPadding(48, 48, 48, 48);
+              out = new TextView(this); out.setTextSize(24); out.setGravity(17);
+              Button bt = new Button(this); bt.setText("🎤 KONUŞ"); bt.setTextSize(28);
+              bt.setOnClickListener(v -> listen());
+              l.addView(out); l.addView(bt, -1, 320); setContentView(l);
+              requestPermissions(new String[]{"android.permission.RECORD_AUDIO"}, 1);
+              am = getSystemService(AudioManager.class);
+              sr = SpeechRecognizer.createSpeechRecognizer(this);
+              sr.setRecognitionListener(this);
+              ms = new MediaSession(this, "saat");
+              ms.setCallback(new MediaSession.Callback() {
+                public void onPlay() { listen(); }
+                public void onPause() { listen(); }
+              });
+              ms.setActive(true);
+              quiet = new AudioTrack(3, 8000, 4, 2, 16000, 0);
+              quiet.write(new byte[16000], 0, 16000); quiet.play();
+              show("Saatten Oynat'a bas");
+            }
+
+            void show(String s) {
+              out.setText(s);
+              ms.setMetadata(new MediaMetadata.Builder().putString(MediaMetadata.METADATA_KEY_TITLE, s).build());
+              ms.setPlaybackState(new PlaybackState.Builder()
+                .setActions(PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE | PlaybackState.ACTION_PLAY_PAUSE)
+                .setState(PlaybackState.STATE_PAUSED, 0, 1).build());
+            }
+
+            void listen() {
+              show("Hazırlanıyor...");
+              am.setMode(AudioManager.MODE_IN_COMMUNICATION);
+              am.startBluetoothSco(); am.setBluetoothScoOn(true);
+              h.postDelayed(() -> {
+                Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+                i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, "free_form");
+                i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "tr-TR");
+                show("Konuş");
+                sr.startListening(i);
+              }, 2000);
+            }
+
+            void done(String s) {
+              am.stopBluetoothSco(); am.setMode(AudioManager.MODE_NORMAL);
+              show(s);
+            }
+
+            public void onResults(Bundle r) { done(r.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).get(0)); }
+            public void onError(int e) { done("Olmadı, hata " + e); }
+            public void onReadyForSpeech(Bundle b) {}
+            public void onBeginningOfSpeech() {}
+            public void onRmsChanged(float f) {}
+            public void onBufferReceived(byte[] b) {}
+            public void onEndOfSpeech() {}
+            public void onPartialResults(Bundle b) {}
+            public void onEvent(int t, Bundle b) {}
+            protected void onDestroy() { sr.destroy(); ms.release(); quiet.release(); super.onDestroy(); }
+          }
+          EOF
+      - run: gradle :app:assembleDebug
+      - uses: actions/upload-artifact@v4
+        with: {name: saat-test, path: app/build/outputs/apk/debug/app-debug.apk}
