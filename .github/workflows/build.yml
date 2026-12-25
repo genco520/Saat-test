@@ -44,6 +44,8 @@ jobs:
           package test.saat;
           import android.app.Activity;
           import android.content.Intent;
+          import android.bluetooth.*;
+          import java.util.List;
           import android.media.*;
           import android.media.session.*;
           import android.os.*;
@@ -64,6 +66,10 @@ jobs:
               l.addView(out); l.addView(bt, -1, 320); setContentView(l);
               requestPermissions(new String[]{"android.permission.RECORD_AUDIO", "android.permission.BLUETOOTH_CONNECT"}, 1);
               am = getSystemService(AudioManager.class);
+              BluetoothAdapter.getDefaultAdapter().getProfileProxy(this, new BluetoothProfile.ServiceListener() {
+                public void onServiceConnected(int p, BluetoothProfile x) { hs = (BluetoothHeadset) x; }
+                public void onServiceDisconnected(int p) { hs = null; }
+              }, BluetoothProfile.HEADSET);
               sr = SpeechRecognizer.createSpeechRecognizer(this);
               sr.setRecognitionListener(this);
               ms = new MediaSession(this, "saat");
@@ -86,24 +92,31 @@ jobs:
             }
 
             boolean busy; String seen = "";
+            BluetoothHeadset hs; BluetoothDevice watch;
             void listen() {
               if (busy) return;
               busy = true;
               show("Hazırlanıyor...");
-              am.setMode(AudioManager.MODE_IN_COMMUNICATION);
-              boolean found = false; seen = "";
-              if (Build.VERSION.SDK_INT >= 31) {
-                for (AudioDeviceInfo d : am.getAvailableCommunicationDevices())
-                  { seen += " " + d.getType(); if (d.getType() == 7 || d.getType() == 26) found = am.setCommunicationDevice(d); }
-              }
-              if (!found) { am.startBluetoothSco(); am.setBluetoothScoOn(true); }
-              h.postDelayed(() -> { show("Konuş (4 sn)"); new Thread(this::record).start(); }, 3500);
+              watch = null; int count = 0; boolean ok = false;
+              try {
+                if (hs != null) {
+                  List<BluetoothDevice> list = hs.getConnectedDevices();
+                  count = list.size();
+                  for (BluetoothDevice d : list) if (watch == null || String.valueOf(d.getName()).contains("Watch")) watch = d;
+                  if (watch != null) ok = hs.startVoiceRecognition(watch);
+                }
+              } catch (SecurityException e) { busy = false; done("Yakındaki cihazlar izni yok"); return; }
+              seen = "bağlı:" + count + " açıldı:" + ok;
+              if (!ok) { busy = false; done(seen); return; }
+              h.postDelayed(() -> { show("Konuş (4 sn)"); new Thread(this::record).start(); }, 3000);
             }
 
             void record() {
               byte[] data = new byte[128000];
               AudioRecord r = new AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, 16000,
                 AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, 32000);
+              for (AudioDeviceInfo in : am.getDevices(AudioManager.GET_DEVICES_INPUTS))
+                if (in.getType() == 7) r.setPreferredDevice(in);
               r.startRecording();
               int n = 0, k;
               while (n < data.length && (k = r.read(data, n, Math.min(3200, data.length - n))) > 0) n += k;
@@ -111,8 +124,7 @@ jobs:
               String who = d != null && (d.getType() == 7 || d.getType() == 26) ? "SAAT" : "TELEFON";
               r.release();
               h.post(() -> {
-                if (Build.VERSION.SDK_INT >= 31) am.clearCommunicationDevice();
-                am.stopBluetoothSco();
+                hs.stopVoiceRecognition(watch);
                 done("Mikrofon: " + who + " [" + seen.trim() + "]");
                 AudioTrack t = new AudioTrack(3, 16000, AudioFormat.CHANNEL_OUT_MONO, 2, data.length, 0);
                 t.write(data, 0, data.length);
